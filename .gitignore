@@ -1,0 +1,16 @@
+# Model files (downloaded on first run - large, do not commit)
+models/**
+!models/.gitkeep
+
+# Input videos and generated outputs (large / binary)
+videos/*
+!videos/.gitkeep
+outputs/*
+!outputs/.gitkeep
+
+# TensorRT engine caches
+*.engine
+
+# Python
+__pycache__/
+*.pyc

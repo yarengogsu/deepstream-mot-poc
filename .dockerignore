@@ -1,0 +1,10 @@
+# Keep the build context tiny: the big stuff is mounted at runtime, not baked in.
+.git
+models/*
+!models/.gitkeep
+videos/*
+!videos/.gitkeep
+outputs/*
+!outputs/.gitkeep
+**/__pycache__
+*.engine

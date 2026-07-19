@@ -1,0 +1,60 @@
+# =============================================================================
+# DeepStream MOT PoC - docker-compose
+# -----------------------------------------------------------------------------
+# One service: it builds the DeepStream image, mounts the local videos/,
+# outputs/ and models/ folders, and runs the tracking pipeline.
+#
+# Usage:
+#   docker compose up            # build (first time) + run the pipeline
+#   docker compose build         # only build the image
+#
+# Requires: NVIDIA GPU + nvidia-container-toolkit on the host.
+# =============================================================================
+services:
+  deepstream-mot:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: deepstream-mot-poc:8.0
+    container_name: deepstream-mot-poc
+
+    # --- GPU access -----------------------------------------------------------
+    # Requests all GPUs via the NVIDIA container runtime. This is the modern
+    # ("--gpus all") way of exposing the GPU to the container.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    # Some older docker/compose setups ignore `deploy` for `up`; the runtime +
+    # NVIDIA_VISIBLE_DEVICES below cover that case as a belt-and-suspenders.
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility,graphics
+      # Pipeline parameters (consumed by scripts/deepstream_mot.py). Kept here so
+      # you can tweak a run without touching code.
+      - INPUT_VIDEO=/workspace/videos/input.mp4
+      - OUTPUT_VIDEO=/workspace/outputs/annotated.mp4
+      - TRACKS_JSON=/workspace/outputs/tracks.json
+      - STATS_JSON=/workspace/outputs/statistics.json
+      - PGIE_CONFIG=/workspace/configs/pgie_peoplenet_config.txt
+      - TRACKER_CONFIG=/workspace/configs/tracker_nvdcf_accuracy.yml
+      # Muxer resolution. Set to your source resolution for best quality.
+      - MUXER_WIDTH=1920
+      - MUXER_HEIGHT=1080
+
+    # --- Bind mounts ----------------------------------------------------------
+    # Local folders are mounted so inputs/outputs and the (large) model files
+    # live on the host and survive container removal.
+    volumes:
+      - ./videos:/workspace/videos
+      - ./outputs:/workspace/outputs
+      - ./models:/workspace/models
+      - ./configs:/workspace/configs
+      - ./scripts:/workspace/scripts
+
+    # A large shared-memory segment avoids GStreamer/CUDA allocation issues.
+    shm_size: "1gb"

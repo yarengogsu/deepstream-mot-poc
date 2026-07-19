@@ -1,0 +1,148 @@
+%YAML:1.0
+################################################################################
+# NvDCF Tracker - ACCURACY preset (tuned for ID stability through occlusions)
+# ------------------------------------------------------------------------------
+# This configures NVIDIA's NvDCF tracker (libnvds_nvmultiobjecttracker.so).
+#
+# NvDCF = a Discriminative Correlation Filter visual tracker, combined with a
+# Kalman-filter state estimator and a data associator. Unlike a pure
+# IoU/motion tracker (e.g. ByteTrack), NvDCF learns a *visual appearance model*
+# (HOG + Color Names features) for every target, so when two people cross or one
+# is briefly hidden, the tracker can re-lock onto the correct person by
+# appearance instead of guessing from box position alone.
+#
+# This file starts from NVIDIA's official "accuracy" preset and pushes the
+# occlusion-survival knobs harder (longer shadow tracking, unclipping, stronger
+# appearance weighting). We deliberately trade FPS for ID stability, exactly as
+# the PoC asks.
+#
+# An OPTIONAL deep ReID block is included at the bottom (commented out). Enable
+# it for the absolute strongest re-association after long occlusions - see
+# scripts/download_models.sh for fetching the ReID model.
+################################################################################
+
+BaseConfig:
+  # Minimum detector confidence for a detection to even be considered by the
+  # tracker. Kept low so weak (partially-occluded) detections still feed the
+  # tracker instead of being dropped.
+  minDetectorConfidence: 0.15
+
+TargetManagement:
+  # Un-clip boxes that run past the frame edge. Helps keep a consistent target
+  # size/appearance model when a person is partially out of view.
+  enableBboxUnClipping: 1
+  # Max simultaneous targets per stream. Raised well above the default so a
+  # busy, crowded scene never silently drops tracks.
+  maxTargetsPerStream: 300
+
+  # --- Target birth ---------------------------------------------------------
+  # A new detection only spawns a NEW track if it does not overlap an existing
+  # one by more than this IoU. Prevents spawning duplicate IDs on a person the
+  # tracker is already following (a common source of "ID switches").
+  minIouDiff4NewTarget: 0.3865
+  # Minimum tracker confidence to keep a target alive.
+  minTrackerConfidence: 0.15
+  # A target must be matched for this many consecutive frames before it is
+  # "confirmed" (promoted from tentative). Filters out flickering false births.
+  probationAge: 3
+
+  # --- Shadow tracking (THE key occlusion knob) -----------------------------
+  # When a target is not matched to a detection (e.g. fully occluded), NvDCF
+  # keeps tracking it "in the shadows" using its motion + appearance model for
+  # up to this many frames before declaring it lost. We set this HIGH (90
+  # frames ~ 3s at 30fps) so an ID survives long occlusions and is recovered
+  # with the SAME id when the person reappears. This is the single biggest lever
+  # for ID stability and the main advantage over motion-only trackers.
+  maxShadowTrackingAge: 90
+  # Do not terminate a young track just because it was briefly unmatched.
+  earlyTerminationAge: 1
+
+TrajectoryManagement:
+  # Assign globally unique, monotonically increasing IDs.
+  useUniqueID: 1
+
+DataAssociator:
+  dataAssociatorType: 0            # 0 = default (cascaded) associator
+  associationMatcherType: 1        # 1 = greedy bipartite matching
+  # Only match a detection to a track of the SAME class. Since we track a single
+  # class (Person) this mostly guards against cross-class contamination.
+  checkClassMatch: 1
+
+  # --- Matching score thresholds -------------------------------------------
+  # A candidate detection<->track pair must clear these minimum similarity
+  # scores to be associated. Tuned from NVIDIA's accuracy preset.
+  minMatchingScore4Overall: 0.0
+  minMatchingScore4SizeSimilarity: 0.6063
+  minMatchingScore4Iou: 0.0
+  minMatchingScore4VisualSimilarity: 0.7627
+
+  # --- Matching score weights ----------------------------------------------
+  # How much each cue contributes to the association score. We lean on VISUAL
+  # similarity more than a stock config so that appearance (not just box
+  # overlap) drives association - this is what keeps IDs correct when people
+  # cross paths during occlusion.
+  matchingScoreWeight4VisualSimilarity: 0.40
+  matchingScoreWeight4SizeSimilarity: 0.02
+  matchingScoreWeight4Iou: 0.40
+
+  # Tentative-target matching (for not-yet-confirmed tracks).
+  tentativeDetectorConfidence: 0.1024
+  minMatchingScore4TentativeIou: 0.2263
+
+StateEstimator:
+  # 1 = "Regular" Kalman filter (2D bbox + velocity). Gives smooth, predictive
+  # motion so a target keeps moving sensibly while occluded.
+  stateEstimatorType: 1
+  processNoiseVar4Loc: 6810.8668
+  processNoiseVar4Size: 1541.8647
+  processNoiseVar4Vel: 1348.4874
+  # Trust detector measurements more than the tracker's own guess when a real
+  # detection is available.
+  measurementNoiseVar4Detector: 4.5860
+  measurementNoiseVar4Tracker: 78.4796
+
+VisualTracker:
+  # 1 = NvDCF discriminative correlation filter (the appearance tracker).
+  visualTrackerType: 1
+  # Appearance features. Using BOTH Color Names and HOG makes the appearance
+  # model much more discriminative between similarly-shaped people -> fewer ID
+  # swaps in crowds. This costs FPS, which we accept.
+  useColorNames: 1
+  useHog: 1
+  # Feature image resolution level. 3 = higher-res feature map = more accurate
+  # (and slower) correlation. Accuracy over speed.
+  featureImgSizeLevel: 3
+  featureFocusOffsetFactor_y: -0.1054
+  # Correlation-filter learning rates (how fast the appearance model adapts).
+  filterLr: 0.0767
+  filterChannelWeightsLr: 0.0339
+  gaussianSigma: 0.5687
+
+################################################################################
+# OPTIONAL - Deep ReID for maximum re-association strength.
+# ------------------------------------------------------------------------------
+# The DCF appearance model above lives only while a track is alive. A deep ReID
+# network additionally stores an embedding per target so a person who was fully
+# lost can be re-identified and given back the SAME id even after a long gap.
+# This is the strongest possible occlusion recovery NvDCF offers.
+#
+# To enable:
+#   1. run  scripts/download_models.sh --with-reid   (fetches the ReID model)
+#   2. uncomment the block below.
+################################################################################
+# ReID:
+#   reidType: 1                 # 1 = enable deep ReID re-association
+#   batchSize: 100
+#   workspaceSize: 1000
+#   reidFeatureSize: 256
+#   reidHistorySize: 100
+#   inferDims: [3, 256, 128]
+#   networkMode: 1              # INT8 ReID inference (fast; accuracy already high)
+#   inputOrder: 0
+#   colorFormat: 0
+#   offsets: [123.6750, 116.2800, 103.5300]
+#   netScaleFactor: 0.01735207
+#   keepAspc: 1
+#   addFeatureNormalization: 1
+#   onnxFile: "/workspace/models/reid/resnet50_market1501.onnx"
+#   modelEngineFile: "/workspace/models/reid/resnet50_market1501.onnx_b100_gpu0_int8.engine"

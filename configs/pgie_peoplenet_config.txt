@@ -1,0 +1,88 @@
+# =============================================================================
+# Primary GIE (detector) configuration - NVIDIA PeopleNet
+# -----------------------------------------------------------------------------
+# This file configures the `nvinfer` element that runs the PeopleNet detector.
+# nvinfer uses TensorRT under the hood: on the first run it builds a serialized
+# TensorRT engine from the ONNX model and caches it next to the model; every
+# later run loads that engine directly.
+#
+# PeopleNet is a DetectNet_v2 / ResNet-34 model trained by NVIDIA specifically
+# for person detection (classes: Person, Bag, Face). We use it because this PoC
+# is about *people* tracking through occlusions, and a purpose-built, officially
+# supported person detector gives cleaner, more consistent boxes than a generic
+# COCO detector.
+# =============================================================================
+
+[property]
+gpu-id=0
+
+# --- Pre-processing -------------------------------------------------------
+# PeopleNet expects RGB pixels scaled to [0,1]. net-scale-factor = 1/255.
+net-scale-factor=0.0039215697906911373
+# 0 = RGB. PeopleNet was trained on RGB input.
+model-color-format=0
+# No per-channel mean subtraction for PeopleNet.
+offsets=0;0;0
+
+# --- Model ----------------------------------------------------------------
+# ONNX is the forward-compatible model format for DeepStream 8.x (the older
+# .etlt/UFF path is deprecated). The download script normalises whatever NGC
+# ships to this canonical filename.
+onnx-file=/workspace/models/peoplenet/resnet34_peoplenet.onnx
+# Cached TensorRT engine. nvinfer builds it on first run if it is missing.
+# The suffix encodes batch=1, gpu0, fp16 so a stale engine is never reused.
+model-engine-file=/workspace/models/peoplenet/resnet34_peoplenet.onnx_b1_gpu0_fp16.engine
+labelfile-path=/workspace/models/peoplenet/labels.txt
+
+# PeopleNet input tensor is 960x544 (WxH) -> infer-dims is CxHxW.
+infer-dims=3;544;960
+# Named output layers of the DetectNet_v2 head.
+output-blob-names=output_cov/Sigmoid;output_bbox/BiasAdd
+
+# --- Precision / batching -------------------------------------------------
+# network-mode: 0=FP32, 1=INT8, 2=FP16.
+# We deliberately choose FP16 (2) over INT8. This PoC values detection
+# robustness over throughput, and FP16 keeps essentially full detector
+# accuracy while INT8 can drop a few % recall on small/occluded people.
+# (An INT8 calibration table is downloaded too, so switching to mode 1 is a
+#  one-line change if you later want more FPS.)
+network-mode=2
+batch-size=1
+# Run inference on every frame (interval=0). Skipping frames would hurt the
+# tracker's ability to follow people through occlusions.
+interval=0
+gie-unique-id=1
+process-mode=1
+# PeopleNet detects 3 classes: Person(0), Bag(1), Face(2).
+num-detected-classes=3
+# cluster-mode 1 = DBSCAN. This is the clustering method PeopleNet is tuned for
+# and it merges the dense raw detections into stable, single boxes per person.
+cluster-mode=1
+
+# --- Per-class output filtering -------------------------------------------
+# We only want to detect & track *people*. We give class 0 (Person) a sensible
+# confidence threshold and DBSCAN parameters, and we suppress Bag/Face by
+# setting an unreachable threshold so they never produce boxes.
+
+# Person
+[class-attrs-0]
+# Keep detections >= 0.4 confidence. Lower than typical (0.5) on purpose:
+# during occlusions a partially visible person scores lower, and we would
+# rather feed the tracker a slightly weak detection than lose the person.
+pre-cluster-threshold=0.4
+# DBSCAN clustering parameters recommended by NVIDIA for PeopleNet.
+eps=0.7
+minBoxes=1
+dbscan-min-score=0.5
+# Ignore tiny boxes that are almost always false positives / unusable for
+# tracking.
+detected-min-w=20
+detected-min-h=20
+
+# Bag  - suppressed (threshold above 1.0 => never fires)
+[class-attrs-1]
+pre-cluster-threshold=1.1
+
+# Face - suppressed (threshold above 1.0 => never fires)
+[class-attrs-2]
+pre-cluster-threshold=1.1
